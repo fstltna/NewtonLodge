@@ -1,0 +1,858 @@
+// ---------------------------------------------------------------------
+//  Base (application) view: the inn and its games.
+//
+//  gGame    which game: 0 Bedtime, 1 Lamplighter, 2 Three Windows,
+//           3 Where's the Cat?, 4 Night Watch, 5 Music Box
+//  gPhase   'idle (tap New), 'show (watch), 'play (your turn), 'over
+//  gWin     what is in each of the nine windows
+//  gFlash   a window that is lit just for a moment, or nil
+//  gToken   changes with every new game; timers from an older one see
+//           that theirs is out of date and do nothing
+//  gBest    a record for each game, saved
+// ---------------------------------------------------------------------
+
+DefConst('kLgBase, {
+    viewClass: clView,
+    viewFlags: vApplication + vVisible + vClickable,
+    viewFormat: vfFillWhite + vfFrameBlack + vfPen(2),
+    viewJustify: 0,
+    viewBounds: {left: 0, top: 0, right: 240, bottom: 320},
+    // made for the upright screen, but it fits the other way too
+    ReorientToScreen: ROM_DefRotateFunc,
+
+    stepChildren: [kLgStatusView, kLgHouseView,
+                   kLgWin0, kLgWin1, kLgWin2, kLgWin3, kLgWin4, kLgWin5, kLgWin6, kLgWin7, kLgWin8,
+                   kLgMessageView, kLgInfoButton, kLgBtn0, kLgBtn1, kLgBtn2, kLgCloseBox],
+
+    // ---------------- view lifecycle ----------------
+
+    viewSetupFormScript: func()
+    begin
+        local b := GetAppParams();
+        self.lgBase := self;
+        self.views := Clone({});
+        self.viewBounds := RelBounds(b.appAreaLeft, b.appAreaTop,
+                                     b.appAreaWidth, b.appAreaHeight);
+        self.gToken := 0;
+        self.gFlashNo := 0;
+        :LoadPrefs();
+        :Prepare();
+    end,
+
+    // Changing child views while the app is still opening makes the Newton
+    // skip its first full drawing, so that waits until just afterwards.
+    viewSetupDoneScript: func()
+    begin
+        AddDelayedSend(self, 'FirstPaint, [], 50);
+        nil;
+    end,
+
+    FirstPaint: func()
+    begin
+        if not self.views or not self.views.status then return nil;
+        :UpdateUI();
+        :Dirty();
+    end,
+
+    viewDrawScript: func()
+    begin
+        local b := :LocalBox();
+        :DrawShape(MakeRect(b.left, b.top, b.right, b.bottom), kLgFrameStyle);
+    end,
+
+    viewQuitScript: func()
+    begin
+        self.gToken := self.gToken + 1;
+        if self.gTextSlip then self.gTextSlip:Close();
+        if self.gPrefsSlip then self.gPrefsSlip:Close();
+        :SavePrefs();
+        self.views := nil;
+    end,
+
+    Layout: func()
+    begin
+        local vb := self.viewBounds;
+        local w := vb.right - vb.left;
+        local h := vb.bottom - vb.top;
+        local btnTop := h - 23;
+        local hh := btnTop - 78;                    // height of the picture
+        local wallW := Min(w - 48, 280);
+        local cellW := wallW div 3;
+        local wallL := (w - wallW) div 2;
+        local roof := hh * 24 div 100;
+        local cellH := hh * 21 div 100;
+        local wins := Array(9, nil);
+        local btns := Array(3, nil);
+        local x := (w - 192) div 2;
+        for i := 0 to 8 do
+            wins[i] := RelBounds(wallL + (i mod 3) * cellW + 8, 21 + roof + (i div 3) * cellH + 4, cellW - 16, cellH - 6);
+        for i := 0 to 2 do btns[i] := RelBounds(x + i * 66, btnTop + 1, 60, 14);
+        return {btnTop: btnTop, btns: btns, wins: wins,
+                status: RelBounds(4, 4, w - 8, 15),
+                house: RelBounds(4, 21, w - 8, hh),
+                message: RelBounds(8, 21 + hh + 3, w - 16, 52),
+                roof: roof, wallL: wallL - 4, wallW: wallW};
+    end,
+
+    // ---------------- drawing ----------------
+
+    DrawHouse: func(v)
+    begin
+        local q := :Layout();
+        local b := v:LocalBox();
+        local w := b.right;
+        local h := b.bottom;
+        local ground := h - 9;
+        local l := q.wallL;
+        local r := l + q.wallW;
+        local mid := (l + r) div 2;
+        local lines := Array(0, nil);
+        local y := q.roof + 10;
+        v:DrawShape(MakeRect(0, 0, w, h), kLgSkyStyle);
+        // the moon, and stars
+        v:DrawShape(MakeOval(12, 8, 34, 30), kLgWhiteStyle);
+        v:DrawShape(MakeOval(20, 5, 40, 25), kLgSkyStyle);
+        v:DrawShape([MakeRect(62, 12, 64, 14), MakeRect(88, 28, 90, 30), MakeRect(w - 34, 16, w - 32, 18),
+                     MakeRect(w - 14, 40, w - 12, 42), MakeRect(w - 92, 8, w - 90, 10), MakeRect(6, 58, 8, 60)], kLgWhiteStyle);
+        v:DrawShape(MakeRect(0, ground, w, h), kLgSnowStyle);
+        // chimney, roof, walls
+        v:DrawShape(MakeRect(r - 62, 8, r - 44, q.roof - 4), kLgWallStyle);
+        v:DrawShape(MakeRect(r - 65, 5, r - 41, 11), kLgSillStyle);
+        v:DrawShape(MakeRect(l, q.roof - 4, r, ground + 1), kLgWallStyle);
+        while y < ground do
+        begin
+            AddArraySlot(lines, MakeLine(l + 2, y, r - 2, y));
+            y := y + 10;
+        end;
+        v:DrawShape(lines, kLgBoardStyle);
+        v:DrawShape(MakePolygon([l - 14, q.roof, mid, 4, r + 14, q.roof, l - 14, q.roof]), kLgRoofStyle);
+        // a round attic window and the inn's door
+        v:DrawShape(MakeOval(mid - 10, q.roof - 28, mid + 10, q.roof - 8), kLgSillStyle);
+        v:DrawShape([MakeLine(mid, q.roof - 28, mid, q.roof - 8), MakeLine(mid - 10, q.roof - 18, mid + 10, q.roof - 18)], kLgFoldStyle);
+        y := q.roof + (h * 21 div 100) * 3 + 6;
+        v:DrawShape(MakeRoundRect(mid - 13, y, mid + 13, ground + 1, 8), kLgDarkStyle);
+        v:DrawShape(MakeOval(mid + 5, (y + ground) div 2, mid + 8, (y + ground) div 2 + 3), kLgWhiteStyle);
+        v:DrawShape([MakeOval(l + 8, ground - 13, l + 34, ground + 5), MakeOval(r - 34, ground - 13, r - 8, ground + 5)], kLgRoofStyle);
+        nil;
+    end,
+
+    // what is to be seen in window i just now
+    Look: func(i)
+    begin
+        if self.gFlash = i then return kLgLit;
+        return self.gWin[i];
+    end,
+
+    DrawWindow: func(v, i)
+    begin
+        local b := v:LocalBox();
+        local w := b.right;
+        local h := b.bottom - 5;                    // the sill is below
+        local mx := w div 2;
+        local my := h div 2;
+        local look := :Look(i);
+        local k;
+        if look = kLgDark then
+        begin
+            v:DrawShape(MakeRect(0, 0, w, h), kLgDarkStyle);
+            v:DrawShape([MakeLine(mx, 1, mx, h - 1), MakeLine(1, my, w - 1, my)], kLgBarStyle);
+        end
+        else
+        begin
+            v:DrawShape(MakeRect(0, 0, w, h), kLgLitStyle);
+            v:DrawShape([MakeLine(mx, 2, mx, h - 2), MakeLine(2, my, w - 2, my)], kLgThinStyle);
+        end;
+        if look = kLgCurtain then
+        begin
+            v:DrawShape([MakeRect(2, 2, mx - 1, h - 2), MakeRect(mx + 1, 2, w - 2, h - 2)], kLgClothStyle);
+            k := Array(0, nil);
+            for x := 8 to w - 8 by 6 do
+                if Abs(x - mx) > 3 then AddArraySlot(k, MakeLine(x, 4, x, h - 4));
+            v:DrawShape(k, kLgFoldStyle);
+        end;
+        if look = kLgCat then
+        begin
+            k := Min(h - 4, 44) div 4;              // the cat is four of these high
+            v:DrawShape([MakeOval(mx - k, h - 1 - 5 * k div 2, mx + k, h - 1),
+                         MakeOval(mx - 3 * k div 4, h - 1 - 7 * k div 2, mx + 3 * k div 4, h - 1 - 2 * k),
+                         MakePolygon([mx - 3 * k div 4, h - 1 - 3 * k, mx - 2 * k div 3, h - 1 - 4 * k, mx, h - 1 - 3 * k, mx - 3 * k div 4, h - 1 - 3 * k]),
+                         MakePolygon([mx + 3 * k div 4, h - 1 - 3 * k, mx + 2 * k div 3, h - 1 - 4 * k, mx, h - 1 - 3 * k, mx + 3 * k div 4, h - 1 - 3 * k]),
+                         MakeOval(mx + k div 2, h - 1 - k div 2, mx + 2 * k, h - 1)], kLgBlackStyle);
+            k := Max(k div 4, 2);
+            my := h - 1 - Min(h - 4, 44) div 4 * 11 div 4;
+            v:DrawShape([MakeOval(mx - 2 * k, my - 1, mx - k, my + k - 1), MakeOval(mx + k, my - 1, mx + 2 * k, my + k - 1)], kLgWhiteStyle);
+        end;
+        v:DrawShape(MakeRect(0, h, w, h + 5), kLgSillStyle);
+        nil;
+    end,
+
+    Redraw: func(i) if self.views then self.views.(kLgWinKeys[i]):Dirty(),
+
+    SetWin: func(i, what)
+    begin
+        if self.gWin[i] = what then return nil;
+        self.gWin[i] := what;
+        :Redraw(i);
+        nil;
+    end,
+
+    SetAll: func(what)
+    begin
+        for i := 0 to 8 do :SetWin(i, what);
+        nil;
+    end,
+
+    // light a window for a moment, with its note
+    Flash: func(i, ms)
+    begin
+        local old := self.gFlash;
+        self.gFlashNo := self.gFlashNo + 1;
+        self.gFlash := i;
+        if old and old <> i then :Redraw(old);
+        :Redraw(i);
+        :Sound(kLgNotes[i]);
+        AddDelayedSend(self, 'FlashOff, [self.gFlashNo], ms);
+        nil;
+    end,
+
+    FlashOff: func(no)
+    begin
+        local old := self.gFlash;
+        if no <> self.gFlashNo or not self.views or not old then return nil;
+        self.gFlash := nil;
+        :Redraw(old);
+        nil;
+    end,
+
+    Sound: func(snd)
+    begin
+        if self.gSoundOff then return nil;
+        try PlaySound(snd); onexception |evt.ex| do nil;
+        nil;
+    end,
+
+    // ---------------- status and messages ----------------
+
+    Say: func(m)
+    begin
+        self.gMsg := m;
+        :UpdateUI();
+        nil;
+    end,
+
+    StatusText: func()
+    begin
+        local t := kLgNames[self.gGame];
+        local g := self.gGame;
+        local best := self.gBest[g];
+        if g = 0 then t := t & " - taps" && self.gCount & ", nights" && best;
+        if g = 1 then t := t & " - lamps" && self.gCount & ", best" && best;
+        if g = 2 then t := t & " - you" && best & ", innkeeper" && self.gLosses;
+        if g = 3 and best > 0 then t := t & " - best:" && best && "guesses";
+        if g = 4 then t := t & " - score" && self.gCount & ", best" && best;
+        if g = 5 then t := t & " -" && Length(self.gTune) && "notes";
+        return t;
+    end,
+
+    UpdateUI: func()
+    begin
+        if not self.views or not self.views.again then return nil;
+        SetValue(self.views.status, 'text, :StatusText());
+        SetValue(self.views.message, 'text, self.gMsg & "");
+        if self.gGame = 1 or self.gGame = 5 then
+        begin
+            if self.gGame = 1 then SetValue(self.views.again, 'text, "Hear")
+            else SetValue(self.views.again, 'text, "Play");
+            self.views.again:Show();
+        end
+        else self.views.again:Hide();
+        nil;
+    end,
+
+    // ---------------- choosing and starting ----------------
+
+    Command: func(cmd, button)
+    begin
+        local gb, items;
+        if cmd = 'games then
+        begin
+            items := Array(0, nil);
+            foreach t in kLgNames do AddArraySlot(items, t);
+            gb := button:GlobalBox();
+            DoPopup(items, gb.left, Max(0, gb.top - 14 * Length(items)), self);
+        end;
+        if cmd = 'newGame then
+        begin
+            if self.gGame = 5 then self.gTune := Array(0, nil);
+            :Prepare();
+            if self.gGame = 1 or self.gGame = 4 then :StartClock();
+            :RedrawAll();
+        end;
+        if cmd = 'again then :Again();
+        nil;
+    end,
+
+    pickActionScript: func(index)
+    begin
+        if not self.views then return nil;
+        self.gGame := index;
+        :Prepare();
+        :RedrawAll();
+        nil;
+    end,
+
+    pickCancelledScript: func() nil,
+
+    RedrawAll: func()
+    begin
+        for i := 0 to 8 do :Redraw(i);
+        :UpdateUI();
+        nil;
+    end,
+
+    // Set up the chosen game.  It changes no views, so it can be used while
+    // the application is opening.
+    Prepare: func()
+    begin
+        local g := self.gGame;
+        local i;
+        self.gToken := self.gToken + 1;
+        self.gFlash := nil;
+        self.gWin := Array(9, kLgDark);
+        self.gCount := 0;
+        self.gMisses := 0;
+        self.gList := Array(0, nil);
+        self.gNotes := "";
+        self.gPhase := 'play;
+        self.gMsg := kLgIntro[g];
+        if g = 0 then :PrepareBedtime();
+        if g = 1 or g = 4 then self.gPhase := 'idle;
+        if g = 2 then
+        begin
+            self.gFirst := not self.gFirst;
+            self.gMsg := "You go first. Tap a window to put a cat in it.";
+            if not self.gFirst then
+            begin
+                self.gWin[:KeeperMove()] := kLgCurtain;
+                self.gMsg := "The innkeeper went first. Tap a window to put a cat in it.";
+            end;
+        end;
+        if g = 3 then
+        begin
+            self.gSecret := Array(0, nil);
+            while Length(self.gSecret) < 3 do
+            begin
+                i := Random(0, 8);
+                if not :Has(self.gSecret, i) then AddArraySlot(self.gSecret, i);
+            end;
+            self.gMsg := "The cat went through three rooms. Tap them in the order you think it went. The rooms are numbered 1 to 9, from the top left.";
+        end;
+        if g = 5 then
+        begin
+            self.gMsg := "Tap the windows to play. Your tune is remembered.";
+            if Length(self.gTune) > 0 then self.gMsg := "Here is your tune. Tap Play to hear it, or tap windows to go on with it. New starts another.";
+            self.gLastTick := nil;
+        end;
+        nil;
+    end,
+
+    // start one of the games that go by the clock
+    StartClock: func()
+    begin
+        self.gPhase := 'show;
+        self.gMsg := "Get ready...";
+        if self.gGame = 1 then AddDelayedSend(self, 'AddLamp, [self.gToken], 700)
+        else AddDelayedSend(self, 'WatchNext, [self.gToken], 1000);
+        nil;
+    end,
+
+    Has: func(list, x)
+    begin
+        foreach y in list do if y = x then return true;
+        return nil;
+    end,
+
+    // a window was tapped
+    Press: func(i)
+    begin
+        local g := self.gGame;
+        if not self.views then return nil;
+        if self.gPhase <> 'play then return nil;
+        if g = 0 then :PressBedtime(i);
+        if g = 1 then :PressLamp(i);
+        if g = 2 then :PressThree(i);
+        if g = 3 then :PressCat(i);
+        if g = 4 then :PressWatch(i);
+        if g = 5 then :PressMusic(i);
+        nil;
+    end,
+
+    // ---------------- Bedtime ----------------
+
+    PrepareBedtime: func()
+    begin
+        local n := Random(3, 6);
+        local used := Array(0, nil);
+        local i;
+        // Every set of taps gives another pattern on nine windows, so this
+        // many taps is also the fewest that will do.
+        while Length(used) < n do
+        begin
+            i := Random(0, 8);
+            if not :Has(used, i) then
+            begin
+                AddArraySlot(used, i);
+                self.gWin[i] := 1 - self.gWin[i];
+                foreach j in kLgNear[i] do self.gWin[j] := 1 - self.gWin[j];
+            end;
+        end;
+        self.gPar := n;
+        self.gMsg := "Make all the windows dark. It can be done in" && n && "taps.";
+        nil;
+    end,
+
+    PressBedtime: func(i)
+    begin
+        local lit := 0;
+        :SetWin(i, 1 - self.gWin[i]);
+        foreach j in kLgNear[i] do :SetWin(j, 1 - self.gWin[j]);
+        :Sound(kLgNotes[i]);
+        self.gCount := self.gCount + 1;
+        foreach x in self.gWin do lit := lit + x;
+        if lit > 0 then return :UpdateUI();
+        self.gPhase := 'over;
+        self.gBest[0] := self.gBest[0] + 1;
+        :SavePrefs();
+        if self.gCount = self.gPar then :Say("Everyone is asleep, in the fewest taps possible! Tap New for another night.")
+        else :Say("Everyone is asleep. That took" && self.gCount && "taps;" && self.gPar && "would do. Tap New for another night.");
+    end,
+
+    // ---------------- Lamplighter ----------------
+
+    AddLamp: func(token)
+    begin
+        if token <> self.gToken or not self.views then return nil;
+        AddArraySlot(self.gList, Random(0, 8));
+        :ShowLamps();
+    end,
+
+    ShowLamps: func()
+    begin
+        self.gPhase := 'show;
+        self.gAt := 0;
+        :Say("Watch...");
+        AddDelayedSend(self, 'NextLamp, [self.gToken], 500);
+        nil;
+    end,
+
+    // quicker as there are more
+    LampTime: func() Max(360, 760 - 30 * Length(self.gList)),
+
+    NextLamp: func(token)
+    begin
+        if token <> self.gToken or not self.views then return nil;
+        if self.gAt >= Length(self.gList) then
+        begin
+            self.gAt := 0;
+            self.gPhase := 'play;
+            return :Say("Your turn. Tap the windows in the same order.");
+        end;
+        :Flash(self.gList[self.gAt], :LampTime() * 2 div 3);
+        self.gAt := self.gAt + 1;
+        AddDelayedSend(self, 'NextLamp, [token], :LampTime());
+        nil;
+    end,
+
+    PressLamp: func(i)
+    begin
+        if i <> self.gList[self.gAt] then return :LampWrong();
+        :Flash(i, 250);
+        self.gAt := self.gAt + 1;
+        if self.gAt < Length(self.gList) then return nil;
+        self.gPhase := 'show;
+        self.gCount := Length(self.gList);
+        if self.gCount > self.gBest[1] then
+        begin
+            self.gBest[1] := self.gCount;
+            :SavePrefs();
+        end;
+        :Say("Right!");
+        AddDelayedSend(self, 'AddLamp, [self.gToken], 900);
+        nil;
+    end,
+
+    LampWrong: func()
+    begin
+        self.gMisses := self.gMisses + 1;
+        :Sound(kLgThudSnd);
+        if self.gMisses >= 3 then
+        begin
+            self.gPhase := 'over;
+            return :Say("That was the third mistake. You remembered" && self.gCount & ". Tap New to try again.");
+        end;
+        self.gPhase := 'show;
+        self.gAt := 0;
+        if self.gMisses = 1 then :Say("Not that one. Two tries left. Watch again...")
+        else :Say("Not that one. One try left. Watch again...");
+        AddDelayedSend(self, 'NextLamp, [self.gToken], 1400);
+        nil;
+    end,
+
+    // the third button
+    Again: func()
+    begin
+        if self.gGame = 1 and self.gPhase = 'play then return :ShowLamps();
+        if self.gGame = 5 and self.gPhase = 'play and Length(self.gTune) > 0 then
+        begin
+            self.gPhase := 'show;
+            self.gAt := 0;
+            self.gLastTick := nil;
+            :Say("Playing...");
+            :NextNote(self.gToken);
+        end;
+        nil;
+    end,
+
+    // ---------------- Three Windows ----------------
+
+    // who (kLgCat or kLgCurtain) has three in a row
+    Won: func(who)
+    begin
+        foreach l in kLgLines do
+            if self.gWin[l[0]] = who and self.gWin[l[1]] = who and self.gWin[l[2]] = who then return true;
+        return nil;
+    end,
+
+    // a window that makes three in a row for who, or nil
+    Finish: func(who)
+    begin
+        local n, free;
+        foreach l in kLgLines do
+        begin
+            n := 0;
+            free := nil;
+            foreach i in l do
+                if self.gWin[i] = who then n := n + 1
+                else if self.gWin[i] = kLgDark then free := i;
+            if n = 2 and free then return free;
+        end;
+        return nil;
+    end,
+
+    // The innkeeper wins if he can, nearly always stops you, and likes the
+    // middle and the corners, but not so much that he can't be beaten.
+    KeeperMove: func()
+    begin
+        local free := Array(0, nil);
+        local corners := Array(0, nil);
+        local i := :Finish(kLgCurtain);
+        if i then return i;
+        i := :Finish(kLgCat);
+        if i and Random(1, 10) > 1 then return i;
+        if self.gWin[4] = kLgDark and Random(1, 10) > 4 then return 4;
+        for j := 0 to 8 do
+            if self.gWin[j] = kLgDark then
+            begin
+                AddArraySlot(free, j);
+                if j <> 4 and j mod 2 = 0 then AddArraySlot(corners, j);
+            end;
+        if Length(corners) > 0 and Random(1, 10) > 4 then return corners[Random(0, Length(corners) - 1)];
+        return free[Random(0, Length(free) - 1)];
+    end,
+
+    Full: func() not :Has(self.gWin, kLgDark),
+
+    ThreeOver: func()
+    begin
+        local m := nil;
+        if :Won(kLgCat) then
+        begin
+            self.gBest[2] := self.gBest[2] + 1;
+            m := "Three cats in a row. You win!";
+        end
+        else if :Won(kLgCurtain) then
+        begin
+            self.gLosses := self.gLosses + 1;
+            m := "Three curtains in a row. The innkeeper wins.";
+        end
+        else if :Full() then m := "Every window is taken. Nobody wins.";
+        if not m then return nil;
+        self.gPhase := 'over;
+        :SavePrefs();
+        :Say(m && "Tap New to play again.");
+        return true;
+    end,
+
+    PressThree: func(i)
+    begin
+        if self.gWin[i] <> kLgDark then return nil;
+        :SetWin(i, kLgCat);
+        :Sound(kLgNotes[i]);
+        if :ThreeOver() then return nil;
+        self.gPhase := 'show;
+        :Say("The innkeeper is thinking...");
+        AddDelayedSend(self, 'KeeperTurn, [self.gToken], 700);
+        nil;
+    end,
+
+    KeeperTurn: func(token)
+    begin
+        local i;
+        if token <> self.gToken or not self.views then return nil;
+        i := :KeeperMove();
+        :SetWin(i, kLgCurtain);
+        :Sound(kLgNotes[i]);
+        if :ThreeOver() then return nil;
+        self.gPhase := 'play;
+        :Say("Your turn.");
+    end,
+
+    // ---------------- Where's the Cat? ----------------
+
+    RoomsText: func(list) (list[0] + 1) & "-" & (list[1] + 1) & "-" & (list[2] + 1),
+
+    PressCat: func(i)
+    begin
+        local right := 0;
+        local near := 0;
+        local g := self.gList;
+        if :Has(g, i) then return nil;              // each room only once
+        AddArraySlot(g, i);
+        :SetWin(i, kLgLit);
+        :Sound(kLgNotes[i]);
+        if Length(g) < 3 then return nil;
+        for k := 0 to 2 do
+            if g[k] = self.gSecret[k] then right := right + 1
+            else if :Has(self.gSecret, g[k]) then near := near + 1;
+        self.gCount := self.gCount + 1;
+        // two guesses to a line
+        if self.gCount > 1 then
+            if self.gCount mod 2 = 1 then self.gNotes := self.gNotes & "\n"
+            else self.gNotes := self.gNotes & "     ";
+        self.gNotes := self.gNotes & :RoomsText(g) & ":" && right && "right," && near && "near";
+        if right = 3 then return :CatFound();
+        if self.gCount >= kLgGuesses then
+        begin
+            self.gPhase := 'over;
+            :Sound(kLgThudSnd);
+            :ShowCat();
+            return :Say("Eight guesses, and the cat got away. It went" && :RoomsText(self.gSecret) & ". Tap New to look for it again.");
+        end;
+        self.gPhase := 'show;
+        :Say(self.gNotes);
+        AddDelayedSend(self, 'ClearGuess, [self.gToken], 900);
+        nil;
+    end,
+
+    ClearGuess: func(token)
+    begin
+        if token <> self.gToken or not self.views then return nil;
+        self.gList := Array(0, nil);
+        :SetAll(kLgDark);
+        self.gPhase := 'play;
+        nil;
+    end,
+
+    ShowCat: func()
+    begin
+        :SetAll(kLgDark);
+        foreach i in self.gSecret do :SetWin(i, kLgCat);
+        nil;
+    end,
+
+    CatFound: func()
+    begin
+        local how := "guesses";
+        self.gPhase := 'over;
+        if self.gCount = 1 then how := "guess";
+        if self.gBest[3] = 0 or self.gCount < self.gBest[3] then self.gBest[3] := self.gCount;
+        :SavePrefs();
+        :ShowCat();
+        :Say("You found the cat in" && self.gCount && how & "! It went" && :RoomsText(self.gSecret) & ". Tap New to look for it again.");
+    end,
+
+    // ---------------- Night Watch ----------------
+
+    WatchTime: func() Max(550, 1500 - 35 * self.gCount),
+
+    WatchNext: func(token)
+    begin
+        local i := Random(0, 8);
+        if token <> self.gToken or not self.views then return nil;
+        if i = self.gAt then i := (i + 1) mod 9;    // never the same twice running
+        self.gAt := i;
+        self.gPhase := 'play;
+        self.gTurn := self.gToken + 1;              // this window's own token
+        self.gToken := self.gTurn;
+        :SetWin(i, kLgLit);
+        AddDelayedSend(self, 'WatchLate, [self.gToken], :WatchTime());
+        nil;
+    end,
+
+    WatchLate: func(token)
+    begin
+        if token <> self.gToken or not self.views then return nil;
+        :WatchMiss("Too late!");
+    end,
+
+    PressWatch: func(i)
+    begin
+        if i <> self.gAt then return :WatchMiss("Not that one!");
+        :SetWin(i, kLgDark);
+        :Sound(kLgNotes[i]);
+        self.gCount := self.gCount + 1;
+        self.gPhase := 'show;
+        self.gToken := self.gToken + 1;
+        if self.gCount > self.gBest[4] then self.gBest[4] := self.gCount;
+        if self.gMisses = 0 then :Say("") else :UpdateUI();
+        AddDelayedSend(self, 'WatchNext, [self.gToken], Random(250, 700));
+        nil;
+    end,
+
+    WatchMiss: func(why)
+    begin
+        self.gMisses := self.gMisses + 1;
+        self.gToken := self.gToken + 1;
+        self.gPhase := 'show;
+        :SetWin(self.gAt, kLgDark);
+        :Sound(kLgThudSnd);
+        if self.gMisses >= 3 then
+        begin
+            self.gPhase := 'over;
+            :SavePrefs();
+            return :Say(why && "That was the third miss. You caught" && self.gCount & ". Tap New to try again.");
+        end;
+        :Say(why && "Misses:" && self.gMisses && "of 3");
+        AddDelayedSend(self, 'WatchNext, [self.gToken], 1100);
+        nil;
+    end,
+
+    // ---------------- Music Box ----------------
+
+    // the tune is a list of whole numbers: window + 10 * the wait before it,
+    // in sixtieths of a second
+    PressMusic: func(i)
+    begin
+        local now := Ticks();
+        local gap := 30;
+        :Flash(i, 250);
+        if Length(self.gTune) >= kLgMaxTune then
+            return :Say("The music box is full. Tap Play to hear your tune, or New to start another.");
+        if self.gLastTick then gap := Max(8, Min(120, now - self.gLastTick));
+        self.gLastTick := now;
+        AddArraySlot(self.gTune, i + 10 * gap);
+        :UpdateUI();
+        nil;
+    end,
+
+    NextNote: func(token)
+    begin
+        local n;
+        if token <> self.gToken or not self.views then return nil;
+        :Flash(self.gTune[self.gAt] mod 10, 250);
+        self.gAt := self.gAt + 1;
+        if self.gAt >= Length(self.gTune) then
+        begin
+            self.gPhase := 'play;
+            return :Say("Tap Play to hear it again, or tap windows to go on with it. New starts another.");
+        end;
+        n := self.gTune[self.gAt] div 10;
+        AddDelayedSend(self, 'NextNote, [token], n * 1000 div 60);
+        nil;
+    end,
+
+    // ---------------- windows ----------------
+
+    ShowPages: func(title, pages)
+    begin
+        local slip;
+        if not self.views then return nil;
+        if self.gTextSlip then self.gTextSlip:Close();
+        self.gSlipTitle := title & "";
+        self.gPages := pages;
+        self.gPageNo := 0;
+        slip := BuildContext(kLgTextSlip);
+        slip.lgBase := self;
+        slip:Open();
+        self.gTextSlip := slip;
+        nil;
+    end,
+
+    PageButton: func()
+    begin
+        if self.gPageNo < Length(self.gPages) - 1 then return "Next";
+        return "OK";
+    end,
+
+    NextPage: func(btn)
+    begin
+        if self.gPageNo >= Length(self.gPages) - 1 then
+        begin
+            if self.gTextSlip then self.gTextSlip:Close();
+            return nil;
+        end;
+        self.gPageNo := self.gPageNo + 1;
+        if self.gPageView then SetValue(self.gPageView, 'text, self.gPages[self.gPageNo]);
+        SetValue(btn, 'text, :PageButton());
+    end,
+
+    ShowPrefs: func()
+    begin
+        local slip;
+        if self.gPrefsSlip then return nil;
+        slip := BuildContext(kLgPrefsSlip);
+        slip.lgBase := self;
+        slip:Open();
+        self.gPrefsSlip := slip;
+        nil;
+    end,
+
+    PrefsApply: func()
+    begin
+        if self.gSoundBox then self.gSoundOff := not self.gSoundBox.viewValue;
+        self.gSoundBox := nil;
+        :SavePrefs();
+    end,
+
+    // ---------------- saving ----------------
+
+    LoadPrefs: func()
+    begin
+        self.gGame := 0;
+        self.gBest := Array(6, 0);
+        self.gLosses := 0;
+        self.gTune := Array(0, nil);
+        self.gFirst := nil;
+        self.gSoundOff := nil;
+        try SetRandomSeed(Ticks()); onexception |evt.ex| do nil;
+        try
+        begin
+            local prefs := GetAppPrefs(kAppSymbol, Clone({best: nil}));
+            if prefs.best then
+            begin
+                self.gBest := DeepClone(prefs.best);
+                self.gLosses := prefs.losses;
+                self.gTune := DeepClone(prefs.tune);
+                self.gGame := prefs.game;
+                self.gSoundOff := prefs.soundOff;
+            end;
+        end
+        onexception |evt.ex| do nil;
+    end,
+
+    SavePrefs: func()
+    begin
+        try
+        begin
+            local prefs := GetAppPrefs(kAppSymbol, Clone({best: nil}));
+            prefs.best := DeepClone(self.gBest);
+            prefs.losses := self.gLosses;
+            prefs.tune := DeepClone(self.gTune);
+            prefs.game := self.gGame;
+            prefs.soundOff := self.gSoundOff;
+            EntryChangeXmit(prefs, kAppSymbol);
+        end
+        onexception |evt.ex| do nil;
+        nil;
+    end
+});

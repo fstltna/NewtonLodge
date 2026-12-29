@@ -1,0 +1,221 @@
+// =====================================================================
+//  NewtonLodge  -  NewtonScript source for NTK 1.6.x
+//  Target: MessagePad 2000/2100 (Newton OS 2.1), works in Einstein.
+//
+//  Six small games played on the nine windows of an inn at night.
+//
+//  HOW TO BUILD: see README.md.  NewtonLodge.ns and NewtonLodge.f are
+//  put together from src/ by pkg/join.py; change the files in src/.
+//  The text file goes ABOVE the layout in the NTK project, and the
+//  layout's base view (a plain clView) gets this one-line afterScript:
+//
+//      foreach slot, val in kLgBase do thisView.(slot) := val;
+//
+//  Plain ASCII on purpose (NTK reads MacRoman text files).
+// =====================================================================
+
+// Version shown in About. Bumped with every change; see CHANGELOG.md.
+DefConst('kLgVersion, "1.0.0");
+
+DefConst('kLgFrameStyle, {penSize: 2, penPattern: vfBlack, fillPattern: vfWhite});
+DefConst('kLgSkyStyle,   {penSize: 1, penPattern: kRGB_Gray12, fillPattern: kRGB_Gray12});
+DefConst('kLgWallStyle,  {penSize: 1, penPattern: vfBlack, fillPattern: kRGB_Gray6});
+DefConst('kLgRoofStyle,  {penSize: 1, penPattern: vfBlack, fillPattern: kRGB_Gray9});
+DefConst('kLgBoardStyle, {penSize: 1, penPattern: kRGB_Gray7});
+DefConst('kLgSnowStyle,  {penSize: 1, penPattern: kRGB_Gray2, fillPattern: kRGB_Gray2});
+DefConst('kLgBlackStyle, {penSize: 1, penPattern: vfBlack, fillPattern: vfBlack});
+DefConst('kLgWhiteStyle, {penSize: 1, penPattern: vfWhite, fillPattern: vfWhite});
+DefConst('kLgSillStyle,  {penSize: 1, penPattern: vfBlack, fillPattern: kRGB_Gray2});
+DefConst('kLgDarkStyle,  {penSize: 1, penPattern: vfBlack, fillPattern: kRGB_Gray13});
+DefConst('kLgLitStyle,   {penSize: 2, penPattern: vfBlack, fillPattern: vfWhite});
+DefConst('kLgBarStyle,   {penSize: 2, penPattern: kRGB_Gray8});
+DefConst('kLgThinStyle,  {penSize: 1, penPattern: kRGB_Gray4});
+DefConst('kLgClothStyle, {penSize: 1, penPattern: vfBlack, fillPattern: kRGB_Gray4});
+DefConst('kLgFoldStyle,  {penSize: 1, penPattern: kRGB_Gray8});
+
+DefConst('kLgWinKeys, ['win0, 'win1, 'win2, 'win3, 'win4, 'win5, 'win6, 'win7, 'win8]);
+// the windows beside, above and below each one
+DefConst('kLgNear, [[1, 3], [0, 2, 4], [1, 5], [0, 4, 6], [1, 3, 5, 7], [2, 4, 8], [3, 7], [4, 6, 8], [5, 7]]);
+DefConst('kLgLines, [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]]);
+
+// what can be seen in a window
+DefConst('kLgDark, 0);
+DefConst('kLgLit, 1);
+DefConst('kLgCat, 2);
+DefConst('kLgCurtain, 3);
+
+DefConst('kLgMaxTune, 60);
+DefConst('kLgGuesses, 8);
+
+DefConst('kLgNames, ["Bedtime", "Lamplighter", "Three Windows", "Where's the Cat?", "Night Watch", "Music Box"]);
+DefConst('kLgIntro, [
+    "",
+    "Tap New, watch the windows light up, then tap them in the same order.",
+    "",
+    "",
+    "Tap New, then tap each window as it lights up, before it goes dark again.",
+    ""]);
+
+DefConst('kLgHelpPages, [
+    "Tap Games to choose one of six. Tap New to begin again.\n\nBedtime: get everyone to sleep. Tapping a window switches it and the ones beside, above and below it. Make them all dark.\n\nLamplighter: the windows light up one by one. Tap them in the same order. One more is added each time. The third mistake ends it. Hear plays them again.",
+    "Three Windows: you put a cat in a window, then the innkeeper draws a curtain. Get three cats in a row, across, down or slanting. You take turns to go first.\n\nNight Watch: tap each window that lights up before it goes dark. They get quicker. The third miss ends it.",
+    "Where's the Cat? The cat went through three different rooms. Find out which, and in what order, in eight guesses. Tap three windows for a guess.\n\n'Right' counts rooms you have in the right place. 'Near' counts rooms the cat was in, but at another time.\n\nMusic Box: tap the windows to play a tune. Play repeats it, New starts another. Your tune is kept."
+]);
+
+DefConst('kLgAboutText,
+    "Version " & kLgVersion & "\nSix small games in the windows of an inn at night.\n\n(C) 2026 - Marisa Giancarla\ninfo@newtoncity.org\nhttps://newtoncity.org");
+
+// ---------------------------------------------------------------------
+//  Child view templates
+// ---------------------------------------------------------------------
+
+DefConst('kLgText, {
+    _proto: protoStaticText,
+    text: "",
+    viewFont: ROM_fontSystem9,
+    viewJustify: vjLeftH,
+    boxKey: 'status,
+    viewSetupFormScript: func() self.viewBounds := lgBase:Layout().(self.boxKey),
+    viewSetupDoneScript: func() lgBase.views.(self.boxKey) := self
+});
+DefConst('kLgStatusView,  {_proto: kLgText, boxKey: 'status,
+    viewFont: ROM_fontSystem10Bold, viewJustify: vjCenterH + oneLineOnly});
+DefConst('kLgMessageView, {_proto: kLgText, boxKey: 'message});
+
+DefConst('kLgHouseView, {
+    viewClass: clView,
+    viewFlags: vVisible,
+    viewFormat: vfNone,
+    viewSetupFormScript: func() self.viewBounds := lgBase:Layout().house,
+    viewSetupDoneScript: func() lgBase.views.house := self,
+    viewDrawScript: func() lgBase:DrawHouse(self)
+});
+
+// Each window is a view of its own, so that lighting one redraws only that.
+DefConst('kLgWindow, {
+    viewClass: clView,
+    viewFlags: vVisible + vClickable,
+    viewFormat: vfNone,
+    slot: 0,
+    viewSetupFormScript: func() self.viewBounds := lgBase:Layout().wins[self.slot],
+    viewSetupDoneScript: func() lgBase.views.(kLgWinKeys[self.slot]) := self,
+    viewDrawScript: func() lgBase:DrawWindow(self, self.slot),
+    viewClickScript: func(unit)
+    begin
+        lgBase:Press(self.slot);
+        true;
+    end
+});
+DefConst('kLgWin0, {_proto: kLgWindow, slot: 0});
+DefConst('kLgWin1, {_proto: kLgWindow, slot: 1});
+DefConst('kLgWin2, {_proto: kLgWindow, slot: 2});
+DefConst('kLgWin3, {_proto: kLgWindow, slot: 3});
+DefConst('kLgWin4, {_proto: kLgWindow, slot: 4});
+DefConst('kLgWin5, {_proto: kLgWindow, slot: 5});
+DefConst('kLgWin6, {_proto: kLgWindow, slot: 6});
+DefConst('kLgWin7, {_proto: kLgWindow, slot: 7});
+DefConst('kLgWin8, {_proto: kLgWindow, slot: 8});
+
+DefConst('kLgButton, {
+    _proto: protoTextButton,
+    text: "",
+    slot: 0,
+    cmd: nil,
+    viewSetupFormScript: func() self.viewBounds := lgBase:Layout().btns[self.slot],
+    viewSetupDoneScript: func() lgBase.views.(self.cmd) := self,
+    buttonClickScript: func() lgBase:Command(self.cmd, self)
+});
+DefConst('kLgBtn0, {_proto: kLgButton, slot: 0, cmd: 'games,   text: "Games"});
+DefConst('kLgBtn1, {_proto: kLgButton, slot: 1, cmd: 'newGame, text: "New"});
+DefConst('kLgBtn2, {_proto: kLgButton, slot: 2, cmd: 'again,   text: "Hear"});
+
+// The standard "i" button in the lower left corner
+DefConst('kLgInfoButton, {
+    _proto: protoInfoButton,
+    viewFlags: vVisible + vClickable,
+    viewJustify: vjCenterH + vjCenterV,
+    viewSetupFormScript: func()
+    begin
+        local vb, w, h;
+        inherited:?viewSetupFormScript();   // let the proto set up its icon
+        vb := self.viewBounds;
+        w := vb.right - vb.left;
+        h := vb.bottom - vb.top;
+        if w <= 0 or h <= 0 then
+        begin
+            w := 18;
+            h := 16;
+        end;
+        self.viewBounds := RelBounds(6, lgBase:Layout().btnTop + (16 - h) div 2, w, h);
+    end,
+    DoInfoAbout: func() lgBase:ShowPages("NewtonLodge", [kLgAboutText]),
+    DoInfoHelp: func() lgBase:ShowPages("How to play", kLgHelpPages),
+    DoInfoPrefs: func() lgBase:ShowPrefs()
+});
+
+DefConst('kLgCloseBox, {
+    _proto: protoCloseBox,
+    viewJustify: vjParentRightH + vjParentBottomV,
+    viewBounds: {left: -22, top: -24, right: -6, bottom: -6},
+    buttonClickScript: func() lgBase:Close()
+});
+
+DefConst('kLgTextSlip, {
+    _proto: protoFloatNGo,
+    viewJustify: vjParentCenterH + vjParentCenterV,
+    viewBounds: {left: 0, top: 0, right: 280, bottom: 240},
+    viewQuitScript: func()
+    begin
+        lgBase.gTextSlip := nil;
+        lgBase.gPageView := nil;
+        inherited:?viewQuitScript();
+    end,
+    stepChildren: [
+        {_proto: protoStaticText, text: "",
+         viewFont: ROM_fontSystem10Bold,
+         viewBounds: {left: 10, top: 8, right: 270, bottom: 24},
+         viewSetupFormScript: func() self.text := lgBase.gSlipTitle},
+        {_proto: protoStaticText, text: "",
+         viewFont: ROM_fontSystem9,
+         viewJustify: vjLeftH,
+         viewBounds: {left: 10, top: 28, right: 270, bottom: 210},
+         viewSetupFormScript: func() self.text := lgBase.gPages[0],
+         viewSetupDoneScript: func() lgBase.gPageView := self},
+        {_proto: protoTextButton, text: "OK",
+         viewBounds: {left: 10, top: 216, right: 60, bottom: 232},
+         viewSetupFormScript: func() self.text := lgBase:PageButton(),
+         buttonClickScript: func() lgBase:NextPage(self)}
+    ]
+});
+
+DefConst('kLgPrefsSlip, {
+    _proto: protoFloatNGo,
+    viewJustify: vjParentCenterH + vjParentCenterV,
+    viewBounds: {left: 0, top: 0, right: 200, bottom: 76},
+    viewQuitScript: func()
+    begin
+        lgBase:PrefsApply();
+        lgBase.gPrefsSlip := nil;
+        inherited:?viewQuitScript();
+    end,
+    stepChildren: [
+        {_proto: protoStaticText, text: "NewtonLodge preferences",
+         viewFont: ROM_fontSystem10Bold,
+         viewBounds: {left: 8, top: 6, right: 190, bottom: 20}},
+        {_proto: protoCheckBox, text: "Sound",
+         viewBounds: {left: 8, top: 26, right: 180, bottom: 42},
+         viewSetupFormScript: func()
+         begin
+             self.viewValue := not lgBase.gSoundOff;
+             inherited:?viewSetupFormScript();
+         end,
+         viewSetupDoneScript: func()
+         begin
+             inherited:?viewSetupDoneScript();
+             lgBase.gSoundBox := self;
+         end},
+        {_proto: protoTextButton, text: "OK",
+         viewBounds: {left: 8, top: 50, right: 48, bottom: 66},
+         buttonClickScript: func() if lgBase.gPrefsSlip then lgBase.gPrefsSlip:Close()}
+    ]
+});

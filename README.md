@@ -51,7 +51,9 @@ Build [tntk](https://github.com/ekoeppen/tntk) with `pkg/newt0-fixes.patch` appl
 
 `python3 tests/test_game.py` plays all six games in a simulated Newton; with `-p` it plays the compiled package.
 
-**Not tested yet:** Einstein, a real Newton (including its speed and sound), and building in NTK.
+In Einstein, it has been run and looks right.
+
+**Not tested yet:** a real Newton (including its speed and sound), and building in NTK.
 
 ## License
 
